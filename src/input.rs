@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// Touch diagnostics switch. `TABSCREEN_TOUCH_DEBUG` is the current name;
@@ -206,6 +207,9 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
             state.down[slot] = true;
             state.point[slot] = (x, y);
             state.touch_mode = true;
+            if let Some(p) = state.saved {
+                unstick_pointer(p, x, y);
+            }
             true
         }
         "m" => {
@@ -219,6 +223,9 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
                 y,
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
             );
+            if let Some(p) = state.saved {
+                unstick_pointer(p, x, y);
+            }
             true
         }
         "u" => {
@@ -311,6 +318,10 @@ fn activate(hwnd: HWND) {
     }
 }
 
+/// Bumped whenever a contact goes down. Post-release pointer cleanups only
+/// act while no newer gesture has started.
+static GESTURE_GEN: AtomicU64 = AtomicU64::new(0);
+
 fn pointer_pos() -> Option<POINT> {
     let mut p = POINT::default();
     unsafe { GetCursorPos(&mut p).ok().map(|_| p) }
@@ -318,6 +329,19 @@ fn pointer_pos() -> Option<POINT> {
 
 fn move_pointer(x: i32, y: i32) -> bool {
     unsafe { SetCursorPos(x, y).is_ok() }
+}
+
+/// Windows warps the pointer onto a touch contact when it promotes touch to
+/// mouse for a legacy window. Put the user's pointer back whenever it is found
+/// sitting on the contact, without fighting a real mouse move.
+fn unstick_pointer(saved: POINT, x: i32, y: i32) {
+    if let Some(now) = pointer_pos() {
+        if (now.x - x).abs() <= 4 && (now.y - y).abs() <= 4 {
+            unsafe {
+                let _ = SetCursorPos(saved.x, saved.y);
+            }
+        }
+    }
 }
 
 /// Remember where the user's pointer was before the gesture took it over.
@@ -330,21 +354,39 @@ fn save_pointer(state: &mut TouchState) {
 /// Puts the pointer back once every contact is up. A legacy window can make
 /// Windows warp the mouse pointer onto the contact while a touch is promoted to
 /// mouse there; putting it back afterwards keeps the user's own cursor where it
-/// was. Touch-aware apps never move it in the first place.
+/// was. The warp often lands a moment late, so a short retry window follows.
 fn restore_pointer(state: &mut TouchState) {
     if state.down[0] || state.down[1] {
         return;
     }
-    if let Some(p) = state.saved.take() {
-        if touch_debug() {
-            if let Some(now) = pointer_pos() {
-                println!("touch   : imlec {},{} geri {},{}", now.x, now.y, p.x, p.y);
-            }
-        }
-        unsafe {
-            let _ = SetCursorPos(p.x, p.y);
+    let p = match state.saved.take() {
+        Some(p) => p,
+        None => return,
+    };
+    if touch_debug() {
+        if let Some(now) = pointer_pos() {
+            println!("touch   : imlec {},{} geri {},{}", now.x, now.y, p.x, p.y);
         }
     }
+    unsafe {
+        let _ = SetCursorPos(p.x, p.y);
+    }
+    // Late promotions can warp the pointer after the immediate restore. Retry
+    // briefly, but stop as soon as a new gesture starts so we never fight the
+    // user's own pointer.
+    let (cx, cy) = state.point[0];
+    let gen = GESTURE_GEN.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        for i in 0..20 {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            if GESTURE_GEN.load(Ordering::Relaxed) != gen {
+                return;
+            }
+            unstick_pointer(p, cx, cy);
+        }
+    });
 }
 
 /// Ends contact 0: injected press or posted messages, whichever was used.
@@ -369,6 +411,9 @@ fn release_contact0(state: &mut TouchState, x: i32, y: i32) {
 fn handle_touch(phase: &str, slot: usize, nx: f64, ny: f64, rect: &MonitorRect) {
     if slot > 1 {
         return;
+    }
+    if phase == "d" {
+        GESTURE_GEN.fetch_add(1, Ordering::Relaxed);
     }
     let (x, y) = touch_point(nx, ny, rect);
     let trace = touch_debug();

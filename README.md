@@ -1,6 +1,31 @@
 # TabScreen
 
+![TabScreen](docs/banner.png)
+
 **v1.0.0** · [github.com/EymenAkcan/TabScreen](https://github.com/EymenAkcan/TabScreen) · MIT
+
+## English
+
+TabScreen turns an old Android tablet (1280x800 class, e.g. Alcatel 1T 10 / 8082,
+1 GB RAM) into a low-latency second screen for Windows over Wi-Fi or USB.
+
+- **PC:** a single Rust binary, `tabscreen.exe`. It captures the desktop with
+  DXGI Desktop Duplication, encodes H.264 (OpenH264) and serves it over
+  HTTP/WebSocket and raw TCP on port 8099; tablet discovery is answered on
+  UDP 8100.
+- **Tablet:** `TabScreen.apk` (Android 8+, armv7) finds the PC, connects and
+  decodes the stream with MediaCodec, shown 1:1 on the 1280x800 panel.
+- With the virtual display driver (VDD) installed the tablet becomes a real
+  second desktop; without it the primary screen is mirrored.
+- Touch on the tablet is injected as real touch input on the PC, so it does not
+  drag the mouse cursor around.
+
+Download `tabscreen.exe` and `TabScreen.apk` from the
+[releases page](https://github.com/EymenAkcan/TabScreen/releases). The Windows
+binary is unsigned (SmartScreen may warn); the APK is signed with a debug key.
+The rest of this document is in Turkish.
+
+## Turkce
 
 Eski bir Android tableti (Alcatel 1T 10 / 8082 gibi, 1280x800, 1 GB RAM) Wi-Fi
 uzerinden ikinci ekran gibi kullanmak icin kucuk ve hizli bir arac.
@@ -75,15 +100,8 @@ bitmap'inden (renkli / tek renk, hotspot dahil) kendimiz kompoze ediyoruz.
 
 ## Derleme
 
-```
-build.bat
-```
-
-Sonuc: depo kokunde **`tabscreen.exe`** (tek dosya, yaninda DLL yok; OpenH264
-icine gomulu). `target\release\tabscreen.exe` de ayni dosyadir.
-
-`tools\nasm-2.16.03` depoda duruyor; build sirasinda PATH'e eklenir ve
-OpenH264'nin SIMD yolu ~3x hizlanir. Elle:
+`tools\nasm-2.16.03` depoda duruyor; PATH'e eklenince OpenH264'nin SIMD yolu
+~3x hizlanir:
 
 ```
 set PATH=%CD%\tools\nasm-2.16.03;%PATH%
@@ -91,10 +109,13 @@ cargo build --release
 copy target\release\tabscreen.exe tabscreen.exe
 ```
 
+Sonuc: depo kokunde **`tabscreen.exe`** (tek dosya, yaninda DLL yok; OpenH264
+icine gomulu). `target\release\tabscreen.exe` de ayni dosyadir.
+
 ## Calistirma
 
-`tabscreen.exe` dosyasina cift tikla (veya `run.bat`). Konsol acilir, ayarlar
-yazilir. Baska bir sey yapmak gerekmez.
+`tabscreen.exe` dosyasina cift tikla. Konsol acilir, ayarlar yazilir. Baska bir
+sey yapmak gerekmez.
 
 ```
 capture : monitor #6 1280x800

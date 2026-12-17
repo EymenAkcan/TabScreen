@@ -2,32 +2,41 @@ package com.eymen.tabscreen;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.SurfaceTexture;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.Locale;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
 /**
  * Native fullscreen viewer.
  *
  * Chrome on this tablet is 70 (no WebCodecs), so the stream is decoded by
- * MediaCodec and drawn straight onto SurfaceViews.
+ * MediaCodec and composited with GL.
  *
  * The MT6580 hardware decoder tops out at 1280x720, so a 1280x800 stream
- * arrives as two stacked 1280x400 slices, each with its own decoder and
- * SurfaceView. The slices are laid out in a vertical column with equal weight,
- * which reproduces the picture 1:1 on the 1280x800 panel.
+ * arrives as two stacked 1280x400 slices, each with its own decoder. Each
+ * slice decodes into its own SurfaceTexture and a single GLSurfaceView draws
+ * both in one frame: with two independent SurfaceViews the halves were often
+ * one frame apart on fast motion (video) and the picture looked split at the
+ * seam. One present keeps them together.
  */
 public class DisplayActivity extends Activity implements RawStream.Listener {
 
@@ -38,12 +47,13 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private final H264Decoder[] decoders = new H264Decoder[MAX_PARTS];
-    private final SurfaceView[] views = new SurfaceView[MAX_PARTS];
     private final Surface[] surfaces = new Surface[MAX_PARTS];
 
     private FrameLayout root;
-    private LinearLayout column;
+    private GLSurfaceView gl;
+    private StreamRenderer renderer;
     private TextView status;
+    private boolean paused;
 
     private RawStream stream;
     private String host;
@@ -62,7 +72,6 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
     private final float[] slotX = {0.5f, 0.5f};
     private final float[] slotY = {0.5f, 0.5f};
     private long touchSent;
-    private boolean rebuilding;
 
     private long lastReconnect;
 
@@ -216,9 +225,14 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         rootView.setBackgroundColor(0xFF000000);
         root = rootView;
 
-        column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        root.addView(column, new FrameLayout.LayoutParams(
+        renderer = new StreamRenderer();
+        gl = new GLSurfaceView(this);
+        gl.setEGLContextClientVersion(2);
+        gl.setRenderer(renderer);
+        // Frames arrive only when a decoder produced one: draw on demand
+        // instead of burning the weak GPU at the panel refresh rate.
+        gl.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        root.addView(gl, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         status = new TextView(this);
@@ -399,71 +413,32 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         }
     }
 
-    /** Rebuilds one SurfaceView + decoder per slice, stacked top to bottom. */
+    /**
+     * Drops the decoders and asks the GL thread for fresh textures. The
+     * decoders come back asynchronously through attach() once the new
+     * SurfaceTextures exist.
+     */
     private void rebuildViews() {
-        rebuilding = true;
         releaseDecoders();
         for (int i = 0; i < MAX_PARTS; i++) {
             surfaces[i] = null;
-            if (views[i] != null) {
-                views[i].getHolder().removeCallback(viewHolders(i));
-                views[i] = null;
-            }
-        }
-        column.removeAllViews();
-
-        final int count = parts < 1 ? 1 : parts;
-        for (int i = 0; i < count; i++) {
-            final int index = i;
-            SurfaceView v = new SurfaceView(this);
-            v.setKeepScreenOn(true);
-            v.getHolder().addCallback(viewHolders(i));
-            column.addView(v, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-            views[i] = v;
             partDecodedSeen[i] = 0;
             partReceivedSeen[i] = 0;
             lastPartDecoded[i] = 0;
             lastPartDropped[i] = 0;
             partProgressAt[i] = System.currentTimeMillis();
             partWarmUntil[i] = System.currentTimeMillis() + 2500;
-            if (streamW > 0 && streamH > 0) {
-                decoders[i] = new H264Decoder();
-                Surface s = surfaces[i];
-                if (s != null && s.isValid()) {
-                    decoders[i].reset(s, streamW, partH);
-                }
-            }
         }
-        rebuilding = false;
+        renderer.configure(parts < 1 ? 1 : parts,
+                streamW > 0 ? streamW : 1280,
+                partH > 0 ? partH : 720);
     }
 
-    /** Callback objects, one per slot, so the index survives the async surface. */
-    private final SurfaceHolder.Callback[] holders = new SurfaceHolder.Callback[MAX_PARTS];
-
-    private SurfaceHolder.Callback viewHolders(final int index) {
-        if (holders[index] == null) {
-            holders[index] = new SurfaceHolder.Callback() {
-                @Override
-                public void surfaceCreated(SurfaceHolder holder) {
-                    attach(index, holder.getSurface());
-                }
-
-                @Override
-                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                    attach(index, holder.getSurface());
-                }
-
-                @Override
-                public void surfaceDestroyed(SurfaceHolder holder) {
-                    detach(index);
-                }
-            };
-        }
-        return holders[index];
-    }
-
+    /** New SurfaceTexture for slice `index`: (re)start its decoder. */
     private void attach(int index, Surface surface) {
+        if (paused || surface == null || !surface.isValid()) {
+            return;
+        }
         surfaces[index] = surface;
         H264Decoder d = decoders[index];
         if (d == null && streamW > 0) {
@@ -477,19 +452,6 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         }
         if (stream == null) {
             connect();
-        }
-    }
-
-    private void detach(int index) {
-        surfaces[index] = null;
-        H264Decoder d = decoders[index];
-        if (d != null) {
-            d.release();
-            decoders[index] = null;
-        }
-        if (!rebuilding && stream != null) {
-            stream.stop();
-            stream = null;
         }
     }
 
@@ -514,7 +476,7 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
     };
 
     private void installGestures() {
-        column.setOnTouchListener(new View.OnTouchListener() {
+        gl.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 handle(e);
@@ -705,19 +667,341 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         return String.format(Locale.US, "%.4f", value);
     }
 
-    /** The video fills the column, so view coordinates map straight across. */
+    /** The video fills the whole view, so view coordinates map straight across. */
     private float nx(float viewX) {
-        int w = column.getWidth();
+        int w = gl.getWidth();
         return w <= 0 ? 0f : clamp01(viewX / w);
     }
 
     private float ny(float viewY) {
-        int h = column.getHeight();
+        int h = gl.getHeight();
         return h <= 0 ? 0f : clamp01(viewY / h);
     }
 
     private static float clamp01(float v) {
         return v < 0 ? 0 : (v > 1 ? 1 : v);
+    }
+
+    // ---------------------------------------------------------------- gl ----
+
+    /** One decoded slice: its SurfaceTexture and the Surface fed to the decoder. */
+    private static final class Part {
+        int texId;
+        volatile SurfaceTexture tex;
+        volatile Surface surface;
+        volatile boolean pending;
+        boolean haveFrame;
+        final float[] matrix = new float[16];
+    }
+
+    /**
+     * Draws every slice texture into one GL frame.
+     *
+     * With one SurfaceView per slice the two decoders present independently,
+     * so on fast motion one half was regularly one frame ahead: the picture
+     * looked split at the seam. Both textures are latched and drawn in the
+     * same onDrawFrame here, so they always belong to the same present.
+     */
+    private final class StreamRenderer implements GLSurfaceView.Renderer,
+            SurfaceTexture.OnFrameAvailableListener {
+        private final Part[] glParts = new Part[MAX_PARTS];
+        private final FloatBuffer quad;
+
+        // Desired layout: written by the main thread, read on the GL thread.
+        private volatile int wantParts = 1;
+        private volatile int streamW = 1280;
+        private volatile int partH = 720;
+
+        private int texW = -1;
+        private int texH = -1;
+        private int viewW = 1280;
+        private int viewH = 800;
+
+        private int program;
+        private int aPos;
+        private int aTex;
+        private int uTexMatrix;
+        private boolean ready;
+
+        // GL thread: when only one half has a new frame, wait briefly for the
+        // other one instead of presenting a mixed frame.
+        private long waitSince;
+        private boolean retryPosted;
+
+        StreamRenderer() {
+            for (int i = 0; i < MAX_PARTS; i++) {
+                glParts[i] = new Part();
+            }
+            ByteBuffer bb = ByteBuffer.allocateDirect(4 * 4 * 4);
+            bb.order(ByteOrder.nativeOrder());
+            quad = bb.asFloatBuffer();
+            quad.put(new float[]{
+                    -1, -1, 0, 0,
+                    1, -1, 1, 0,
+                    -1, 1, 0, 1,
+                    1, 1, 1, 1,
+            });
+            quad.position(0);
+        }
+
+        /** Main thread: new stream layout, or the same one after a reconnect. */
+        void configure(int parts, int w, int ph) {
+            wantParts = parts < 1 ? 1 : (parts > MAX_PARTS ? MAX_PARTS : parts);
+            streamW = w;
+            partH = ph;
+            gl.queueEvent(new Runnable() {
+                @Override
+                public void run() {
+                    setupTextures();
+                    gl.requestRender();
+                }
+            });
+        }
+
+        /** Main thread: drop every texture (pause). Runs on the GL thread. */
+        void releaseAll() {
+            gl.queueEvent(new Runnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < MAX_PARTS; i++) {
+                        releasePart(glParts[i]);
+                    }
+                    texW = -1;
+                    texH = -1;
+                }
+            });
+        }
+
+        // GL thread.
+        private void releasePart(Part p) {
+            if (p.surface != null) {
+                p.surface.release();
+                p.surface = null;
+            }
+            if (p.tex != null) {
+                p.tex.release();
+                p.tex = null;
+            }
+            if (p.texId != 0) {
+                int[] id = {p.texId};
+                GLES20.glDeleteTextures(1, id, 0);
+                p.texId = 0;
+            }
+            p.pending = false;
+            p.haveFrame = false;
+        }
+
+        // GL thread: (re)create textures to match the wanted layout.
+        private void setupTextures() {
+            if (!ready) {
+                return;
+            }
+            boolean sizeChanged = streamW != texW || partH != texH;
+            for (int i = 0; i < MAX_PARTS; i++) {
+                final int index = i;
+                Part p = glParts[i];
+                if (i >= wantParts) {
+                    releasePart(p);
+                    continue;
+                }
+                if (p.tex != null && !sizeChanged) {
+                    continue;
+                }
+                releasePart(p);
+                int[] id = new int[1];
+                GLES20.glGenTextures(1, id, 0);
+                p.texId = id[0];
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p.texId);
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                        GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                        GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                        GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                        GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+                p.tex = new SurfaceTexture(p.texId);
+                p.tex.setOnFrameAvailableListener(this);
+                p.surface = new Surface(p.tex);
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        attach(index, glParts[index].surface);
+                    }
+                });
+            }
+            texW = streamW;
+            texH = partH;
+        }
+
+        @Override
+        public void onSurfaceCreated(GL10 unused, EGLConfig config) {
+            // Fresh GL context: texture names and SurfaceTextures from the
+            // previous context are dead.
+            for (int i = 0; i < MAX_PARTS; i++) {
+                glParts[i].tex = null;
+                glParts[i].surface = null;
+                glParts[i].texId = 0;
+                glParts[i].pending = false;
+                glParts[i].haveFrame = false;
+            }
+            texW = -1;
+            texH = -1;
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            program = buildProgram();
+            aPos = GLES20.glGetAttribLocation(program, "aPos");
+            aTex = GLES20.glGetAttribLocation(program, "aTex");
+            uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix");
+            ready = program != 0;
+            setupTextures();
+        }
+
+        @Override
+        public void onSurfaceChanged(GL10 unused, int width, int height) {
+            viewW = width;
+            viewH = height;
+        }
+
+        @Override
+        public void onDrawFrame(GL10 unused) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            if (!ready) {
+                return;
+            }
+            int count = wantParts;
+
+            // The two decoders finish a few milliseconds apart. Presenting as
+            // soon as one half is ready showed one half of frame N and the
+            // other of N-1: the seam. Wait for both, with a cap so a wedged
+            // half cannot freeze the picture (the watchdog restarts it).
+            boolean anyPending = false;
+            boolean allPending = true;
+            boolean allLive = true;
+            for (int i = 0; i < count; i++) {
+                Part p = glParts[i];
+                if (p.tex == null || !p.haveFrame) {
+                    allLive = false;
+                }
+                if (p.pending) {
+                    anyPending = true;
+                } else {
+                    allPending = false;
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (anyPending && !allPending && allLive && now - waitSince < 150) {
+                if (waitSince == 0) {
+                    waitSince = now;
+                }
+                if (!retryPosted) {
+                    retryPosted = true;
+                    main.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            retryPosted = false;
+                            gl.requestRender();
+                        }
+                    }, 120);
+                }
+                return;
+            }
+            waitSince = 0;
+
+            GLES20.glUseProgram(program);
+            GLES20.glEnableVertexAttribArray(aPos);
+            GLES20.glEnableVertexAttribArray(aTex);
+
+            int band = viewH / count;
+            boolean again = false;
+            for (int i = 0; i < count; i++) {
+                Part p = glParts[i];
+                if (p.tex == null) {
+                    continue;
+                }
+                if (p.pending) {
+                    p.pending = false;
+                    p.tex.updateTexImage();
+                    p.tex.getTransformMatrix(p.matrix);
+                    p.haveFrame = true;
+                }
+                if (!p.haveFrame) {
+                    continue;
+                }
+                int top = i * band;
+                int bottom = (i == count - 1) ? viewH : top + band;
+                GLES20.glViewport(0, viewH - bottom, viewW, bottom - top);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p.texId);
+                GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, p.matrix, 0);
+                quad.position(0);
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad);
+                quad.position(2);
+                GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quad);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                if (p.pending) {
+                    again = true;
+                }
+            }
+            GLES20.glDisableVertexAttribArray(aPos);
+            GLES20.glDisableVertexAttribArray(aTex);
+            if (again) {
+                gl.requestRender();
+            }
+        }
+
+        @Override
+        public void onFrameAvailable(SurfaceTexture st) {
+            for (int i = 0; i < MAX_PARTS; i++) {
+                Part p = glParts[i];
+                if (p.tex == st) {
+                    p.pending = true;
+                    gl.requestRender();
+                    return;
+                }
+            }
+        }
+
+        private int buildProgram() {
+            int vs = compile(GLES20.GL_VERTEX_SHADER,
+                    "attribute vec4 aPos;\n"
+                            + "attribute vec2 aTex;\n"
+                            + "uniform mat4 uTexMatrix;\n"
+                            + "varying vec2 vTex;\n"
+                            + "void main() {\n"
+                            + "  gl_Position = aPos;\n"
+                            + "  vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;\n"
+                            + "}");
+            int fs = compile(GLES20.GL_FRAGMENT_SHADER,
+                    "#extension GL_OES_EGL_image_external : require\n"
+                            + "precision mediump float;\n"
+                            + "uniform samplerExternalOES uTex;\n"
+                            + "varying vec2 vTex;\n"
+                            + "void main() { gl_FragColor = texture2D(uTex, vTex); }");
+            int prog = GLES20.glCreateProgram();
+            GLES20.glAttachShader(prog, vs);
+            GLES20.glAttachShader(prog, fs);
+            GLES20.glLinkProgram(prog);
+            int[] ok = new int[1];
+            GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, ok, 0);
+            if (ok[0] == 0) {
+                Log.e(TAG, "GL program baglanamadi: " + GLES20.glGetProgramInfoLog(prog));
+                GLES20.glDeleteProgram(prog);
+                return 0;
+            }
+            return prog;
+        }
+
+        private int compile(int type, String source) {
+            int shader = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(shader, source);
+            GLES20.glCompileShader(shader);
+            int[] ok = new int[1];
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0);
+            if (ok[0] == 0) {
+                Log.e(TAG, "GL shader derlenemedi: " + GLES20.glGetShaderInfoLog(shader));
+            }
+            return shader;
+        }
     }
 
     // ------------------------------------------------------------- window ----
@@ -746,6 +1030,7 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
 
     @Override
     protected void onPause() {
+        paused = true;
         main.removeCallbacks(stats);
         main.removeCallbacks(watchdog);
         if (touchInput) {
@@ -756,12 +1041,18 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
             stream = null;
         }
         releaseDecoders();
+        renderer.releaseAll();
+        gl.onPause();
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        paused = false;
+        // Recreates the GL surface; onSurfaceCreated hands fresh textures to
+        // attach(), which reconnects the stream.
+        gl.onResume();
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 400);
         main.removeCallbacks(stats);

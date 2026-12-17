@@ -3,17 +3,16 @@ target/
 
 # Windows build artifacts
 /tabscreen.exe
-/screen.exe
 
 # Android build artifacts
 /android/build/
 /android/TabScreen.apk
-/android/screen.apk
 /android/*.idsig
 /android/debug.keystore
 
 # Logs and one-off diagnostics (kept out of the repo)
 *.log
+*.out
 /*.err
 /*.txt
 /*.png
@@ -24,7 +23,6 @@ target/
 tools/nasm.zip
 tools/green.ps1
 tools/white.ps1
-tools/move1.mjs
 
 # Editors
 .vscode/

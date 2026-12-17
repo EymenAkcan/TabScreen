@@ -1,4 +1,4 @@
-# Builds screen.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+# Builds TabScreen.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
 # Requires the Android SDK (build-tools 34.0.0, platform android-34) and a JDK on PATH.
 $ErrorActionPreference = "Stop"
 
