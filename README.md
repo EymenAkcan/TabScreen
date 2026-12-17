@@ -58,7 +58,7 @@ yeniden kurar (acilista 2.5 s tolerans, codec kurulumu bekciyi tetiklemez).
 Windows (Rust)                              Tablet (TabScreen.apk)
 +---------------------+   H.264 / WS, /raw  +---------------------+
 | DXGI duplication    | ------------------> | MediaCodec x2 (sync)|
-| rayon box + I420    |                     | SurfaceView x2      |
+| rayon box + I420    |                     | GL birlestirme      |
 | OpenH264 x2 dilim   | <------------------ | dokunmatik -> girdi |
 | imlec kompozisyonu  |   JSON input        | ayarlar ekrani      |
 +---------------------+   UDP 8100 kesif    +---------------------+
@@ -68,8 +68,8 @@ Windows (Rust)                              Tablet (TabScreen.apk)
 
 - Tek exe, harici servis yok, sadece standart Win32 + OpenH264.
 - Tablet tarafinda WebView yok: uygulama `/raw` TCP akisini alir ve
-  `MediaCodec` ile dogrudan `SurfaceView`'a cozer (MT6580 donanim cozucusu).
-  800 satirlik akista iki dilim, iki `SurfaceView`.
+  `MediaCodec` ile cozer, iki dilimi tek GL karesinde birlestirir (MT6580
+  donanim cozucusu). 800 satirlik akista iki dilim, tek `GLSurfaceView`.
 - "En yeni kare kazanir" politikasi: yakalama tarafinda tek slotlu posta kutusu,
   istemcide 1 karelik kuyruk. Gecikme birikmez.
 - TCP_NODELAY, 4 saniyede bir IDR, istemci istegiyle anlik keyframe, 900 ms
@@ -184,10 +184,12 @@ icin (ustunde yazilim yola duser, kare gelmez) PC goruntuyu dikeyde ikiye boler:
 
 ```
 PC : capture 1280x800 -> iki 1280x400 I420 -> iki H.264 akisi (part=0, part=1)
-APK: iki MediaCodec + iki SurfaceView, dikey LinearLayout (esit agirlik)
+APK: iki MediaCodec -> iki SurfaceTexture, tek GLSurfaceView'da birlestirilir
 ```
 
-Panelde goruntu 1:1 (olcekleme yok), dilim sinirindaki fark ~1/255 parlaklik.
+Panelde goruntu 1:1 (olcekleme yok), dilim sinirindaki fark ~1/255 parlaklik. Iki
+dilim ayni GL karesinde cizilir: hareketli videoda yarimlar arasinda kare farki
+kalmaz.
 Iki codec ayni VPU'yu paylasir; bu yuzden dilimli akista fps 30 ile sinirlanir.
 Tek dilimde (720p) tavan 40: 55'te MTK cozucusu kilitleniyor. Daha kucuk
 goruntu/tek codec istersen `--height 720` ver (veya uygulamada 720 sec): tek
