@@ -78,6 +78,7 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
     private long lastDecoded;
     private long lastDropped;
     private long lastReceived;
+    private long lastMixed;
 
     private long progressAt;
     private long lastKeyAsk;
@@ -188,14 +189,17 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
                 }
             }
             long net = netFrames;
+            long mixed = renderer.mixedPresents;
             Log.i(TAG, "net=" + (net - netShown) + "/s in=" + (received - lastReceived)
                     + "/s dec=" + (decoded - lastDecoded)
                     + "/s drop=" + (dropped - lastDropped)
+                    + " mix=" + (mixed - lastMixed)
                     + " push=" + (pushNanos / 1000000) + "ms "
                     + streamW + "x" + streamH + " p" + parts
                     + (parts > 1 ? perPart.toString() : "")
                     + (touchInput ? " touch=" + touchSent : ""));
             netShown = net;
+            lastMixed = mixed;
             pushNanos = 0;
             lastReceived = received;
             lastDecoded = decoded;
@@ -207,6 +211,7 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Strings.en = getSharedPreferences("tabscreen", MODE_PRIVATE).getBoolean("en", true);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         immersive();
 
@@ -281,12 +286,13 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         stream = new RawStream(host, port, this);
         wantSettingsOnce = true;
         stream.start();
-        setStatus("baglaniyor " + host + ":" + port);
+        setStatus(Strings.t("baglaniyor ", "connecting ") + host + ":" + port);
     }
 
     private void scheduleReconnect(String why) {
         releaseDecoders();
-        setStatus("baglanti yok: " + why + "\nyeniden deneniyor...");
+        setStatus(Strings.t("baglanti yok: ", "no connection: ") + why
+                + Strings.t("\nyeniden deneniyor...", "\nretrying..."));
         long wait = RETRY_MS - (System.currentTimeMillis() - lastReconnect);
         main.postDelayed(new Runnable() {
             @Override
@@ -727,6 +733,8 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
         // other one instead of presenting a mixed frame.
         private long waitSince;
         private boolean retryPosted;
+        /** Presents that had to show one stale half (timeout or dead half). */
+        volatile long mixedPresents;
 
         StreamRenderer() {
             for (int i = 0; i < MAX_PARTS; i++) {
@@ -889,21 +897,27 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
                 }
             }
             long now = System.currentTimeMillis();
-            if (anyPending && !allPending && allLive && now - waitSince < 150) {
-                if (waitSince == 0) {
-                    waitSince = now;
-                }
-                if (!retryPosted) {
-                    retryPosted = true;
-                    main.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            retryPosted = false;
-                            gl.requestRender();
+            if (anyPending && !allPending) {
+                if (allLive) {
+                    if (waitSince == 0) {
+                        waitSince = now;
+                        if (!retryPosted) {
+                            retryPosted = true;
+                            main.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    retryPosted = false;
+                                    gl.requestRender();
+                                }
+                            }, 120);
                         }
-                    }, 120);
+                        return;
+                    }
+                    if (now - waitSince < 150) {
+                        return;
+                    }
                 }
-                return;
+                mixedPresents++;
             }
             waitSince = 0;
 

@@ -3,8 +3,11 @@ package com.eymen.tabscreen;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -12,15 +15,24 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
+    private static final int BG = 0xFF07080A;
+    private static final int CARD = 0xFF12161C;
+    private static final int FIELD = 0xFF1A2028;
+    private static final int ACCENT = 0xFF3DDC84;
+    private static final int TEXT = 0xFFECEFF3;
+    private static final int MUTED = 0xFF8B93A1;
+
     private EditText ip;
     private EditText width;
     private EditText height;
     private EditText fps;
-    private EditText bitrate;
     private EditText port;
+    private SeekBar bitrate;
+    private TextView bitrateLabel;
     private CheckBox touch;
     private TextView status;
     private LinearLayout foundList;
@@ -31,34 +43,56 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("tabscreen", MODE_PRIVATE);
+        Strings.en = prefs.getBoolean("en", true);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFF07080A);
+        scroll.setBackgroundColor(BG);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(28);
+        int pad = dp(24);
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView title = new TextView(this);
         title.setText("TabScreen");
         title.setTextSize(30);
-        title.setTextColor(0xFFFFFFFF);
-        root.addView(title);
+        title.setTextColor(TEXT);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button lang = new Button(this);
+        lang.setText(Strings.en ? "Turkce" : "English");
+        lang.setTextSize(13);
+        tint(lang, CARD, TEXT);
+        lang.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                prefs.edit().putBoolean("en", !Strings.en).apply();
+                recreate();
+            }
+        });
+        titleRow.addView(lang);
+        root.addView(titleRow);
 
         TextView version = new TextView(this);
         version.setText("v" + versionName());
-        version.setTextColor(0xFF7A7F88);
+        version.setTextColor(MUTED);
         version.setTextSize(13);
         root.addView(version);
 
         TextView sub = new TextView(this);
-        sub.setText("PC'de ikinci ekran olarak calisir. PC'de TabScreen.exe calissin. "
-                + "Bulunan PC'ler asagida listelenir; baglanmak icin uzerine dokun. "
-                + "Once ayarlari yapip sonra Baglan'a da basabilirsin.");
-        sub.setTextColor(0xFF8B8F98);
+        sub.setText(Strings.t(
+                "PC'de ikinci ekran olarak calisir. PC'de tabscreen.exe calissin. "
+                        + "Bulunan PC'ler asagida listelenir; baglanmak icin uzerine dokun.",
+                "Works as a second screen for your PC. Run tabscreen.exe on the PC. "
+                        + "Found PCs are listed below; tap one to connect."));
+        sub.setTextColor(MUTED);
         sub.setTextSize(14);
         sub.setPadding(0, dp(8), 0, dp(16));
         root.addView(sub);
@@ -70,6 +104,8 @@ public class MainActivity extends Activity {
         foundList.setPadding(0, 0, 0, dp(8));
         root.addView(foundList);
 
+        root.addView(section(Strings.t("Baglanti", "Connection")));
+
         LinearLayout ipRow = new LinearLayout(this);
         ipRow.setOrientation(LinearLayout.HORIZONTAL);
         ipRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -78,63 +114,112 @@ public class MainActivity extends Activity {
         ip.setText(prefs.getString("ip", "192.168.1.100"));
         ip.setInputType(InputType.TYPE_CLASS_TEXT);
         ip.setSingleLine(true);
-        ip.setTextColor(0xFFFFFFFF);
-        ip.setTextSize(18);
-        ip.setHint("PC IP");
+        ip.setHint("192.168.1.x");
+        style(ip, 18);
         LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ipRow.addView(ip, ipLp);
 
         Button find = new Button(this);
-        find.setText("Bul");
+        find.setText(Strings.t("Bul", "Find"));
+        tint(find, ACCENT, 0xFF06210F);
         find.setOnClickListener(new android.view.View.OnClickListener() {
             @Override
             public void onClick(android.view.View v) {
-                discover();
+                scan();
             }
         });
         ipRow.addView(find);
-        root.addView(labelled("PC IP adresi", ipRow));
+        root.addView(labelled(Strings.t("PC IP adresi", "PC IP address"), ipRow));
+
+        root.addView(section(Strings.t("Akis ayarlari", "Stream settings")));
 
         LinearLayout numbers = new LinearLayout(this);
         numbers.setOrientation(LinearLayout.HORIZONTAL);
-        numbers.setPadding(0, dp(16), 0, dp(8));
+        numbers.setPadding(0, dp(8), 0, dp(4));
 
-        width = number("Genislik", prefs.getInt("w", 1280), numbers);
-        height = number("Yukseklik", prefs.getInt("h", 800), numbers);
-        fps = number("FPS", prefs.getInt("fps", 30), numbers);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int panelW = Math.min(1280, dm.widthPixels) & ~1;
+        int panelH = Math.min(800, dm.heightPixels) & ~1;
+
+        width = number(Strings.t("Genislik", "Width"), prefs.getInt("w", panelW), numbers);
+        height = number(Strings.t("Yukseklik", "Height"), prefs.getInt("h", panelH), numbers);
+        fps = number("FPS", prefs.getInt("fps", panelH > 720 ? 30 : 40), numbers);
         port = number("Port", prefs.getInt("port", 8099), numbers);
         root.addView(numbers);
 
-        LinearLayout numbers2 = new LinearLayout(this);
-        numbers2.setOrientation(LinearLayout.HORIZONTAL);
-        bitrate = number("Mbit/s", prefs.getInt("mbit", 16), numbers2);
-        root.addView(numbers2);
+        LinearLayout bitrateRow = new LinearLayout(this);
+        bitrateRow.setOrientation(LinearLayout.HORIZONTAL);
+        bitrateRow.setGravity(Gravity.CENTER_VERTICAL);
+        bitrateRow.setPadding(0, dp(8), 0, 0);
+
+        bitrateLabel = new TextView(this);
+        bitrateLabel.setTextColor(TEXT);
+        bitrateLabel.setTextSize(15);
+        bitrateLabel.setMinWidth(dp(90));
+        bitrate = new SeekBar(this);
+        bitrate.setMax(28); // 2..30 Mbit/s
+        bitrate.setProgress(prefs.getInt("mbit", 16) - 2);
+        updateBitrateLabel();
+        bitrate.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                updateBitrateLabel();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        bitrateRow.addView(bitrateLabel);
+        bitrateRow.addView(bitrate, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(bitrateRow);
+
+        Button auto = new Button(this);
+        auto.setText(Strings.t("Cihaza gore ayarla", "Match this device"));
+        auto.setTextSize(13);
+        tint(auto, CARD, TEXT);
+        auto.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                matchDevice();
+            }
+        });
+        root.addView(auto);
 
         CheckBox touchBox = new CheckBox(this);
-        touchBox.setText("Dokunmatik ekrani PC'ye bagla (gercek dokunmatik)");
+        touchBox.setText(Strings.t(
+                "Dokunmatik ekrani PC'ye bagla (gercek dokunmatik)",
+                "Forward tablet touch to the PC (real touch)"));
         touchBox.setChecked(prefs.getBoolean("touch", true));
-        touchBox.setTextColor(0xFFB6F7C1);
+        touchBox.setTextColor(ACCENT);
         touchBox.setTextSize(14);
         touchBox.setPadding(0, dp(12), 0, 0);
         root.addView(touchBox);
         touch = touchBox;
 
         TextView note = new TextView(this);
-        note.setText("Varsayilan 1280x800 @ 30 fps: tam panel, iki dilim. "
-                + "Yukseklik 720 = tek codec, en akici; 800 = iki 1280x400 dilim; "
-                + "bazen takilma olabilir. "
-                + "Dokunmatik varsayilan acik ve gercek parmak olarak gider: dokunma "
-                + "PC imlecini suruklemez. Klasik pencerelerde parmak basiliyken imlec "
-                + "parmagin altina gelir, birakinca eski yerine doner.");
-        note.setTextColor(0xFF7A7F88);
+        note.setText(Strings.t(
+                "Varsayilan tam panel: iki dilim, 30 fps. Yukseklik 720 = tek codec, "
+                        + "en akici. Dokunmatik acikken parmak PC'ye gercek parmak olarak gider; "
+                        + "PC imleci parmagi takip etmez.",
+                "Default is the full panel: two slices at 30 fps. Height 720 = single "
+                        + "codec, smoothest. With touch on, your finger reaches the PC as a "
+                        + "real finger; the PC cursor does not follow it."));
+        note.setTextColor(MUTED);
         note.setTextSize(12);
         note.setPadding(0, dp(10), 0, dp(20));
         root.addView(note);
 
         Button connect = new Button(this);
-        connect.setText("Baglan");
+        connect.setText(Strings.t("Baglan", "Connect"));
         connect.setTextSize(20);
+        tint(connect, ACCENT, 0xFF06210F);
         connect.setOnClickListener(new android.view.View.OnClickListener() {
             @Override
             public void onClick(android.view.View v) {
@@ -145,7 +230,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
 
         status = new TextView(this);
-        status.setTextColor(0xFFB6F7C1);
+        status.setTextColor(ACCENT);
         status.setTextSize(14);
         status.setPadding(0, dp(18), 0, 0);
         root.addView(status);
@@ -185,11 +270,12 @@ public class MainActivity extends Activity {
             host = ip.getText().toString().trim();
         }
         if (host.isEmpty()) {
-            status.setText("PC IP yok: ayarlardan girip Baglan'a bas.");
+            status.setText(Strings.t("PC IP yok: ayarlardan girip Baglan'a bas.",
+                    "No PC IP: enter it in settings and press Connect."));
             return;
         }
         ip.setText(host);
-        status.setText("Baglaniyor: " + host);
+        status.setText(Strings.t("Baglaniyor: ", "Connecting: ") + host);
         if (autoPending) {
             return;
         }
@@ -209,18 +295,30 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Coming back from the stream: the last status still says "Baglaniyor".
+        // Coming back from the stream: the last status still says "Connecting".
         if (foundList != null && foundList.getChildCount() > 0) {
-            status.setText("Baglanmak icin yukaridaki PC'ye dokun.");
+            status.setText(Strings.t("Baglanmak icin yukaridaki PC'ye dokun.",
+                    "Tap a PC above to connect."));
         }
+    }
+
+    // ------------------------------------------------------------- style ----
+
+    private TextView section(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(ACCENT);
+        view.setTextSize(13);
+        view.setPadding(0, dp(20), 0, dp(2));
+        return view;
     }
 
     private LinearLayout labelled(String text, android.view.View container) {
         TextView label = new TextView(this);
         label.setText(text);
-        label.setTextColor(0xFFB6F7C1);
+        label.setTextColor(MUTED);
         label.setTextSize(13);
-        label.setPadding(0, dp(12), 0, dp(4));
+        label.setPadding(0, dp(10), 0, dp(2));
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.addView(label);
@@ -228,14 +326,30 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
+    private void style(EditText edit, int size) {
+        edit.setTextSize(size);
+        edit.setTextColor(TEXT);
+        edit.setHintTextColor(0xFF6B7280);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(FIELD);
+        bg.setCornerRadius(dp(8));
+        edit.setBackground(bg);
+        edit.setPadding(dp(10), dp(8), dp(10), dp(8));
+    }
+
+    private void tint(Button button, int color, int textColor) {
+        button.setBackgroundTintList(ColorStateList.valueOf(color));
+        button.setTextColor(textColor);
+    }
+
     private EditText number(String label, int value, LinearLayout row) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setPadding(dp(4), 0, dp(12), 0);
+        cell.setPadding(dp(2), 0, dp(8), 0);
 
         TextView text = new TextView(this);
         text.setText(label);
-        text.setTextColor(0xFF8B8F98);
+        text.setTextColor(MUTED);
         text.setTextSize(12);
         cell.addView(text);
 
@@ -243,8 +357,7 @@ public class MainActivity extends Activity {
         edit.setText(String.valueOf(value));
         edit.setInputType(InputType.TYPE_CLASS_NUMBER);
         edit.setSingleLine(true);
-        edit.setTextColor(0xFFFFFFFF);
-        edit.setTextSize(16);
+        style(edit, 16);
         cell.addView(edit);
 
         row.addView(cell, new LinearLayout.LayoutParams(0,
@@ -252,17 +365,34 @@ public class MainActivity extends Activity {
         return edit;
     }
 
-    private void discover() {
-        scan();
+    private void updateBitrateLabel() {
+        if (bitrateLabel != null && bitrate != null) {
+            bitrateLabel.setText((bitrate.getProgress() + 2) + " Mbit/s");
+        }
     }
+
+    /** Fills the stream fields with values that suit this tablet's panel. */
+    private void matchDevice() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int dw = Math.min(1280, dm.widthPixels) & ~1;
+        int dh = Math.min(800, dm.heightPixels) & ~1;
+        width.setText(String.valueOf(dw));
+        height.setText(String.valueOf(dh));
+        fps.setText(dh > 720 ? "30" : "40");
+        status.setText(Strings.t(
+                "Cihaza gore: " + dw + "x" + dh + " @ " + (dh > 720 ? 30 : 40) + " fps",
+                "Matched device: " + dw + "x" + dh + " @ " + (dh > 720 ? 30 : 40) + " fps"));
+    }
+
+    // --------------------------------------------------------- discovery ----
 
     /**
      * Looks for PCs and lists them. Wi-Fi broadcast first, then localhost (USB
      * cable with `adb reverse`). Never connects on its own: the user touches a
-     * row, or presses Baglan, so the settings remain usable.
+     * row, or presses Connect, so the settings remain usable.
      */
     private void scan() {
-        status.setText("PC araniyor...");
+        status.setText(Strings.t("PC araniyor...", "Searching for PC..."));
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -273,25 +403,29 @@ public class MainActivity extends Activity {
                     all.add(found);
                 }
                 if (usbReachable() && (found == null || !"127.0.0.1".equals(found.ip))) {
-                    all.add(new Discovery.Found("127.0.0.1", "USB (kablo)"));
+                    all.add(new Discovery.Found("127.0.0.1", Strings.t("USB (kablo)", "USB (cable)")));
                 }
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         foundList.removeAllViews();
                         if (all.isEmpty()) {
-                            status.setText("PC bulunamadi. Ayni Wi-Fi aginda misin? "
-                                    + "Kablo icin USB hata ayiklama acik olmali. "
-                                    + "IP'yi elle girip Baglan'a bas.");
+                            status.setText(Strings.t(
+                                    "PC bulunamadi. Ayni Wi-Fi aginda misin? Kablo icin USB "
+                                            + "hata ayiklama acik olmali. IP'yi elle girip Baglan'a bas.",
+                                    "No PC found. Same Wi-Fi network? For USB, enable USB "
+                                            + "debugging. Enter the IP manually and press Connect."));
                             return;
                         }
                         for (Discovery.Found f : all) {
-                            foundRow(f.ip, f.name + "\n" + f.ip + "  -  baglanmak icin dokun");
+                            foundRow(f.ip, f.name + "\n" + f.ip + "  -  "
+                                    + Strings.t("baglanmak icin dokun", "tap to connect"));
                         }
                         if (ip.getText().toString().trim().isEmpty()) {
                             ip.setText(all.get(0).ip);
                         }
-                        status.setText("Baglanmak icin yukaridaki PC'ye dokun.");
+                        status.setText(Strings.t("Baglanmak icin yukaridaki PC'ye dokun.",
+                                "Tap a PC above to connect."));
                     }
                 });
             }
@@ -302,10 +436,14 @@ public class MainActivity extends Activity {
     private void foundRow(final String host, String label) {
         TextView row = new TextView(this);
         row.setText(label);
-        row.setTextColor(0xFFFFFFFF);
+        row.setTextColor(TEXT);
         row.setTextSize(17);
         row.setPadding(dp(16), dp(12), dp(16), dp(12));
-        row.setBackgroundColor(0xFF23272E);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF1B222B);
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), 0xFF2A3542);
+        row.setBackground(bg);
         row.setClickable(true);
         row.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -316,7 +454,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(android.view.View v) {
                 ip.setText(host);
-                status.setText("Baglaniyor: " + host);
+                status.setText(Strings.t("Baglaniyor: ", "Connecting: ") + host);
                 connect();
             }
         });
@@ -341,6 +479,8 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------ connect ----
+
     private void connect() {
         connect(true);
     }
@@ -348,14 +488,14 @@ public class MainActivity extends Activity {
     private void connect(boolean rememberHost) {
         String host = ip.getText().toString().trim();
         if (host.isEmpty()) {
-            status.setText("PC IP gir.");
+            status.setText(Strings.t("PC IP gir.", "Enter the PC IP."));
             return;
         }
 
         int w = value(width, 1280);
         int h = value(height, 800);
         int f = Math.max(10, Math.min(120, value(fps, 30)));
-        int mb = Math.max(1, value(bitrate, 16));
+        int mb = bitrate.getProgress() + 2;
         int pt = Math.max(1, Math.min(65535, value(port, 8099)));
         boolean wantsTouch = touch != null && touch.isChecked();
 

@@ -106,6 +106,11 @@ final class H264Decoder {
     }
 
     void push(byte[] data, int off, int len, boolean key) {
+        // Own copy outside the lock: the reader reuses its receive buffer for
+        // the next packet, and the copy is the slow part (~100 KB memcpy), so
+        // holding the lock for it would stall the watchdog and other callers.
+        byte[] copy = new byte[len];
+        System.arraycopy(data, off, copy, 0, len);
         synchronized (lock) {
             received++;
             if (wantSurface == null) {
@@ -129,10 +134,6 @@ final class H264Decoder {
                     break;
                 }
             }
-            // Own copy: the reader reuses its receive buffer for the next packet,
-            // so a queued frame must not point into it.
-            byte[] copy = new byte[len];
-            System.arraycopy(data, off, copy, 0, len);
             queue.addLast(new Frame(copy, 0, len, key));
             lock.notifyAll();
         }
