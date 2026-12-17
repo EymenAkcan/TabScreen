@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// Touch diagnostics switch. `TABSCREEN_TOUCH_DEBUG` is the current name;
@@ -9,8 +9,9 @@ fn touch_debug() -> bool {
         || std::env::var_os("SCREEN_TOUCH_DEBUG").is_some()
 }
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, ScreenToClient};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -24,9 +25,11 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW,
-    SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT, PT_TOUCH, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetWindowThreadProcessId, KillTimer, PostMessageW, SetCursorPos,
+    SetForegroundWindow, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WindowFromPoint, GA_ROOT, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PT_TOUCH, WH_MOUSE_LL,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER,
 };
 
 use crate::hub::Hub;
@@ -93,6 +96,10 @@ fn move_to(nx: f64, ny: f64, rect: &MonitorRect) {
 struct TouchState {
     down: [bool; 2],
     point: [(i32, i32); 2],
+    /// Where each contact went down, to tell taps from drags.
+    down_at: [(i32, i32); 2],
+    /// Monitor the current gesture is mapped onto.
+    rect: MonitorRect,
     /// Contacts are currently being injected as real touch.
     touch_mode: bool,
     /// `InitializeTouchInjection` already succeeded.
@@ -119,6 +126,13 @@ const MK_LBUTTON_W: usize = 1;
 static TOUCH: Mutex<TouchState> = Mutex::new(TouchState {
     down: [false; 2],
     point: [(0, 0); 2],
+    down_at: [(0, 0); 2],
+    rect: MonitorRect {
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1080,
+    },
     touch_mode: false,
     touch_ready: false,
     touch_off: false,
@@ -156,9 +170,9 @@ fn inject_touch(pointer_id: u32, x: i32, y: i32, flags: POINTER_FLAGS) -> bool {
     }
 }
 
-/// Initialises touch injection once. `TOUCH_FEEDBACK_INDIRECT` is the mode for a
-/// digitizer that is not the primary touch screen, so Windows draws no touch
-/// ripples and does not treat the tablet as a direct-touch device.
+/// Initialises touch injection once. `TOUCH_FEEDBACK_DEFAULT` gives the normal
+/// touch semantics; `TOUCH_FEEDBACK_INDIRECT` was measured and does not change
+/// how legacy windows promote touch to mouse, so the default is kept.
 fn touch_ready(state: &mut TouchState) -> bool {
     if state.touch_off {
         return false;
@@ -206,9 +220,12 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
             }
             state.down[slot] = true;
             state.point[slot] = (x, y);
+            state.down_at[slot] = (x, y);
             state.touch_mode = true;
+            // From here on the hook may drop promoted moves.
+            SWALLOW_INJECTED_MOVES.store(true, Ordering::Relaxed);
             if let Some(p) = state.saved {
-                unstick_pointer(p, x, y);
+                unstick_pointer(p, (x, y), state.rect, true);
             }
             true
         }
@@ -217,6 +234,13 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
                 return false;
             }
             state.point[slot] = (x, y);
+            let (dx, dy) = state.down_at[slot];
+            let drag = (x - dx).abs() + (y - dy).abs() > 16;
+            if drag {
+                // A real drag: Windows delivers its button messages only while
+                // the promoted moves flow, so stop swallowing for this gesture.
+                SWALLOW_INJECTED_MOVES.store(false, Ordering::Relaxed);
+            }
             let _ = inject_touch(
                 id,
                 x,
@@ -224,7 +248,7 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
             );
             if let Some(p) = state.saved {
-                unstick_pointer(p, x, y);
+                unstick_pointer(p, (x, y), state.rect, !drag);
             }
             true
         }
@@ -237,6 +261,7 @@ fn inject_gesture(state: &mut TouchState, phase: &str, slot: usize, x: i32, y: i
             state.down[slot] = false;
             if !state.down[0] && !state.down[1] {
                 state.touch_mode = false;
+                SWALLOW_INJECTED_MOVES.store(false, Ordering::Relaxed);
             }
             restore_pointer(state);
             true
@@ -332,11 +357,22 @@ fn move_pointer(x: i32, y: i32) -> bool {
 }
 
 /// Windows warps the pointer onto a touch contact when it promotes touch to
-/// mouse for a legacy window. Put the user's pointer back whenever it is found
-/// sitting on the contact, without fighting a real mouse move.
-fn unstick_pointer(saved: POINT, x: i32, y: i32) {
+/// mouse for a legacy window. The warp is an accelerated relative move, so the
+/// pointer can sit tens of pixels away from the contact on its way there: put
+/// it back whenever it left its saved spot and is either near the contact or
+/// anywhere on the contact's monitor during a tap-like gesture.
+fn unstick_pointer(saved: POINT, contact: (i32, i32), rect: MonitorRect, wide: bool) {
     if let Some(now) = pointer_pos() {
-        if (now.x - x).abs() <= 6 && (now.y - y).abs() <= 6 {
+        let at_saved = (now.x - saved.x).abs() <= 2 && (now.y - saved.y).abs() <= 2;
+        let near = (now.x - contact.0).abs() <= 6 && (now.y - contact.1).abs() <= 6;
+        let on_screen = now.x >= rect.left
+            && now.x < rect.left + rect.width
+            && now.y >= rect.top
+            && now.y < rect.top + rect.height;
+        if !at_saved && (near || (wide && on_screen)) {
+            if touch_debug() {
+                println!("koruma: imlec {},{} -> {},{}", now.x, now.y, saved.x, saved.y);
+            }
             unsafe {
                 let _ = SetCursorPos(saved.x, saved.y);
             }
@@ -344,48 +380,116 @@ fn unstick_pointer(saved: POINT, x: i32, y: i32) {
     }
 }
 
-/// Watches the pointer at 200 Hz for as long as a touch gesture lasts (plus a
-/// short tail): the mouse promotion can warp the pointer at any moment, and
-/// restoring only at sample rate left it visibly sitting under the finger.
+/// Set while a contact is down: the hook drops promoted moves.
+static SWALLOW_INJECTED_MOVES: AtomicBool = AtomicBool::new(false);
+
+/// An injected left button is currently pressed (a drag in progress).
+static INJECTED_BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Low-level mouse hook: drops mouse moves that Windows synthesised from a
+/// touch contact (`LLMHF_INJECTED`), so promoting touch on a legacy window
+/// never drags the pointer onto the finger. Real mouse input (flags 0) passes,
+/// and so do moves while an injected button is down: a promoted drag needs
+/// them, and the pointer guard restores the pointer when it ends.
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let msg = wparam.0 as u32;
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        let injected = info.flags & LLMHF_INJECTED != 0;
+        if injected {
+            if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+                INJECTED_BUTTON_DOWN.store(true, Ordering::Relaxed);
+            } else if msg == WM_LBUTTONUP {
+                INJECTED_BUTTON_DOWN.store(false, Ordering::Relaxed);
+            }
+        }
+        if msg == WM_MOUSEMOVE
+            && injected
+            && SWALLOW_INJECTED_MOVES.load(Ordering::Relaxed)
+            && !INJECTED_BUTTON_DOWN.load(Ordering::Relaxed)
+        {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Keeps the user's pointer off the touch contact for the whole gesture (plus
+/// a short tail). A low-level mouse hook swallows the promoted mouse moves
+/// while a contact is down; as a fallback (hook refused) the pointer is put
+/// back whenever it is found on the contact.
 fn spawn_pointer_guard(gen: u64) {
     std::thread::spawn(move || {
+        let hook = unsafe {
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), Some(HINSTANCE(module.0)), 0).ok()
+        };
+        if hook.is_none() && touch_debug() {
+            println!("koruma: fare kancasi kurulamadi, yalnizca geri koyma");
+        }
+        unsafe {
+            // 5 ms: the warp after a button event must be undone before a
+            // 30 fps frame is captured.
+            SetTimer(None, 1, 5, None);
+        }
         let mut quiet = 0u32;
+        let mut msg = MSG::default();
         loop {
+            if !unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+                break;
+            }
             if GESTURE_GEN.load(Ordering::Relaxed) != gen {
-                return;
+                break;
             }
-            let (saved, down, points) = {
-                let state = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
-                (state.saved, state.down, state.point)
-            };
-            match saved {
-                Some(p) => {
-                    let any_down = down[0] || down[1];
-                    for i in 0..2 {
-                        if down[i] {
-                            unstick_pointer(p, points[i].0, points[i].1);
+            if msg.message == WM_TIMER {
+                let (saved, down, points, rect) = {
+                    let state = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+                    (state.saved, state.down, state.point, state.rect)
+                };
+                let wide = SWALLOW_INJECTED_MOVES.load(Ordering::Relaxed);
+                match saved {
+                    Some(p) => {
+                        let any_down = down[0] || down[1];
+                        for i in 0..2 {
+                            if down[i] {
+                                unstick_pointer(p, points[i], rect, wide);
+                            }
+                        }
+                        if !any_down {
+                            // Contacts are up: late warps still land for a while.
+                            unstick_pointer(p, points[0], rect, wide);
+                            quiet += 1;
+                            if quiet > 400 {
+                                break;
+                            }
+                        } else {
+                            quiet = 0;
                         }
                     }
-                    if !any_down {
-                        // Contacts are up: late warps still land for a while.
-                        unstick_pointer(p, points[0].0, points[0].1);
+                    None => {
+                        // Nothing to protect (yet); give a starting gesture time.
                         quiet += 1;
-                        if quiet > 120 {
-                            return;
+                        if quiet > 100 {
+                            break;
                         }
-                    } else {
-                        quiet = 0;
-                    }
-                }
-                None => {
-                    // Nothing to protect (yet); give a starting gesture time.
-                    quiet += 1;
-                    if quiet > 40 {
-                        return;
                     }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if GESTURE_GEN.load(Ordering::Relaxed) == gen {
+            // Only the current guard may clear the flag: an older guard
+            // exiting must not disarm a gesture that just started.
+            SWALLOW_INJECTED_MOVES.store(false, Ordering::Relaxed);
+        }
+        unsafe {
+            if let Some(h) = hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            let _ = KillTimer(None, 1);
         }
     });
 }
@@ -454,6 +558,9 @@ fn handle_touch(phase: &str, slot: usize, nx: f64, ny: f64, rect: &MonitorRect) 
     // A panic anywhere below must not poison the state and kill every later
     // touch for the rest of the session.
     let mut state = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+    if phase == "d" {
+        state.rect = *rect;
+    }
 
     // Preferred path: real touch, both contacts included, so a second finger is
     // a real second finger (pan, pinch) instead of a wheel.
@@ -623,6 +730,7 @@ pub fn reset_touch() {
             }
         }
         state.touch_mode = false;
+        SWALLOW_INJECTED_MOVES.store(false, Ordering::Relaxed);
         return;
     }
     let (x, y) = state.point[0];
