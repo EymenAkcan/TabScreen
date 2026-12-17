@@ -872,8 +872,8 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
 
         @Override
         public void onDrawFrame(GL10 unused) {
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             if (!ready) {
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
                 return;
             }
             int count = wantParts;
@@ -882,6 +882,10 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
             // soon as one half is ready showed one half of frame N and the
             // other of N-1: the seam. Wait for both, with a cap so a wedged
             // half cannot freeze the picture (the watchdog restarts it).
+            //
+            // While waiting, the previous complete frame is drawn again.
+            // Returning early instead would still swap buffers after the
+            // clear, i.e. flash black a few times a second.
             boolean anyPending = false;
             boolean allPending = true;
             boolean allLive = true;
@@ -897,10 +901,12 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
                 }
             }
             long now = System.currentTimeMillis();
+            boolean canUpdate = true;
             if (anyPending && !allPending) {
                 if (allLive) {
                     if (waitSince == 0) {
                         waitSince = now;
+                        canUpdate = false;
                         if (!retryPosted) {
                             retryPosted = true;
                             main.postDelayed(new Runnable() {
@@ -911,16 +917,19 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
                                 }
                             }, 120);
                         }
-                        return;
-                    }
-                    if (now - waitSince < 150) {
-                        return;
+                    } else if (now - waitSince < 150) {
+                        canUpdate = false;
                     }
                 }
-                mixedPresents++;
+                if (canUpdate) {
+                    mixedPresents++;
+                }
             }
-            waitSince = 0;
+            if (canUpdate) {
+                waitSince = 0;
+            }
 
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             GLES20.glUseProgram(program);
             GLES20.glEnableVertexAttribArray(aPos);
             GLES20.glEnableVertexAttribArray(aTex);
@@ -932,7 +941,7 @@ public class DisplayActivity extends Activity implements RawStream.Listener {
                 if (p.tex == null) {
                     continue;
                 }
-                if (p.pending) {
+                if (p.pending && canUpdate) {
                     p.pending = false;
                     p.tex.updateTexImage();
                     p.tex.getTransformMatrix(p.matrix);
