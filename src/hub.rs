@@ -170,3 +170,71 @@ impl Hub {
         self.key_requested.swap(false, Ordering::Relaxed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Cfg {
+        Cfg {
+            width: 1280,
+            height: 800,
+            fps: 30,
+            bitrate: 8_000_000,
+        }
+    }
+
+    fn frame(part: u8, key: bool) -> Arc<EncodedFrame> {
+        Arc::new(EncodedFrame {
+            payload: vec![part; 10],
+            key,
+            part,
+            seq: 0,
+        })
+    }
+
+    #[test]
+    fn all_slices_of_a_frame_arrive_as_one_item() {
+        let hub = Hub::new(cfg());
+        let (rx, keys) = hub.subscribe();
+        assert!(keys.is_empty());
+
+        hub.broadcast_frame(vec![frame(0, true), frame(1, true)]);
+
+        match rx.try_recv().expect("one whole frame") {
+            OutMsg::Frames(f) => {
+                assert_eq!(f.len(), 2);
+                assert_eq!(f[0].part, 0);
+                assert_eq!(f[1].part, 1);
+            }
+            OutMsg::Text(_) => panic!("expected frames"),
+        }
+        assert!(rx.try_recv().is_err(), "no second half-frame item");
+
+        // Both keyframes are cached for the next client.
+        let (_rx, keys) = hub.subscribe();
+        assert_eq!(keys.len(), 2);
+    }
+
+    #[test]
+    fn full_queue_drops_whole_frames_and_asks_for_a_keyframe() {
+        let hub = Hub::new(cfg());
+        let (rx, _) = hub.subscribe();
+        hub.take_key_request(); // subscribe() asked once; ignore that
+
+        for _ in 0..3 {
+            hub.broadcast_frame(vec![frame(0, false), frame(1, false)]);
+        }
+
+        let first = rx.try_recv().expect("first frame");
+        let second = rx.try_recv().expect("second frame");
+        for item in [first, second] {
+            match item {
+                OutMsg::Frames(f) => assert_eq!(f.len(), 2, "never half a frame"),
+                OutMsg::Text(_) => panic!("expected frames"),
+            }
+        }
+        assert!(rx.try_recv().is_err(), "queue held exactly two whole frames");
+        assert!(hub.take_key_request(), "a dropped frame requests an IDR");
+    }
+}
