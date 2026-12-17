@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>TabScreen</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #000;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud {
+    position: fixed; left: 8px; top: 8px; z-index: 5;
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace;
+    color: #b6f7c1; background: rgba(0,0,0,.55);
+    padding: 6px 8px; border-radius: 8px; white-space: pre;
+    pointer-events: none; opacity: 0; transition: opacity .25s;
+  }
+  #hud.on { opacity: 1; }
+  #start {
+    position: fixed; inset: 0; z-index: 10; background: #07080a; color: #e8e8ea;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; padding: 24px; text-align: center;
+  }
+  #start h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  #start p { margin: 0; font-size: 13px; color: #8b8f98; max-width: 34em; line-height: 1.5; }
+  #go {
+    font: 600 18px system-ui; padding: 14px 32px; border: 0; border-radius: 999px;
+    background: #2f7cf6; color: #fff; letter-spacing: .3px;
+  }
+  #go:active { transform: scale(.98); }
+  #err { color: #ff8080; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; max-width: 92vw; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud"></div>
+<div id="start">
+  <h1>TabScreen</h1>
+  <p>PC ekranini bu tablete tasir. Baslat, sonra tam ekran olur. Tek parmak = fare, iki parmak = kaydirma, uzun bas = sag tik.</p>
+  <button id="go">Baslat</button>
+  <div id="err"></div>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('view');
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  const hud = document.getElementById('hud');
+  const errBox = document.getElementById('err');
+  const startScreen = document.getElementById('start');
+
+  let decoder = null;
+  let codedW = 0, codedH = 0;
+  let seenKey = false;
+  let timestampUs = 0;
+  let ws = null;
+  let retryTimer = null;
+
+  let frames = 0, bytes = 0, statFrames = 0, statBytes = 0;
+  let statTime = performance.now();
+  let lastFrameAt = 0;
+  let lastKeyAsk = 0;
+  let content = { x: 0, y: 0, w: 1, h: 1 };
+
+  const fail = (msg) => { errBox.textContent = msg; };
+
+  // ---------- canvas ----------
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  // ---------- decoder ----------
+  const CODECS = [
+    'avc1.42E01F', 'avc1.42E01E', 'avc1.42C01F', 'avc1.42001F',
+    'avc1.4D401F', 'avc1.64001F'
+  ];
+
+  async function pickCodec(w, h) {
+    for (const codec of CODECS) {
+      try {
+        const support = await VideoDecoder.isConfigSupported({
+          codec, codedWidth: w, codedHeight: h, optimizeForLatency: true
+        });
+        if (support.supported) return { ...support.config, codec, codedWidth: w, codedHeight: h, optimizeForLatency: true };
+      } catch (e) { /* try next */ }
+    }
+    return null;
+  }
+
+  function drawFrame(frame) {
+    const cw = canvas.width, ch = canvas.height;
+    const scale = Math.min(cw / frame.displayWidth, ch / frame.displayHeight);
+    const dw = Math.round(frame.displayWidth * scale);
+    const dh = Math.round(frame.displayHeight * scale);
+    const dx = Math.round((cw - dw) / 2);
+    const dy = Math.round((ch - dh) / 2);
+
+    if (dx > 0 || dy > 0) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cw, ch); }
+    ctx.drawImage(frame, dx, dy, dw, dh);
+    content = { x: dx, y: dy, w: dw, h: dh };
+    lastFrameAt = performance.now();
+    frame.close();
+    frames++; statFrames++;
+  }
+
+  async function configure(w, h) {
+    if (decoder && decoder.state !== 'closed') { try { decoder.close(); } catch (e) {} }
+    const config = await pickCodec(w, h);
+    if (!config) {
+      fail('Bu Chrome H.264 WebCodecs desteklemiyor.\nTablete guncel Chrome kur (Play Store veya APK).');
+      return false;
+    }
+    codedW = w; codedH = h;
+    seenKey = false;
+    timestampUs = 0;
+    decoder = new VideoDecoder({
+      output: drawFrame,
+      error: (e) => { fail('decoder: ' + e.message); seenKey = false; requestKey(); }
+    });
+    decoder.configure(config);
+    return true;
+  }
+
+  function requestKey() {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'key' }));
+  }
+
+  // ---------- websocket ----------
+  const params = new URLSearchParams(location.search);
+  const wanted = {};
+  for (const k of ['w', 'h', 'fps', 'bitrate']) {
+    const v = parseInt(params.get(k) || '', 10);
+    if (v > 0) wanted[k] = v;
+  }
+
+  let chain = Promise.resolve();
+
+  async function handleMessage(ev) {
+    if (typeof ev.data === 'string') {
+      const msg = JSON.parse(ev.data);
+      if (msg.t === 'cfg') {
+        hudFps = String(msg.fps || 30);
+        const ok = await configure(msg.w, msg.h);
+        if (ok) requestKey();
+      }
+      return;
+    }
+
+    const buf = new Uint8Array(ev.data);
+    const isKey = buf[0] === 1;
+    const data = buf.subarray(1);
+    statBytes += data.length; bytes += data.length;
+
+    if (!decoder || decoder.state !== 'configured') return;
+    if (!isKey && !seenKey) return;
+    // Never let the queue grow: a stale queue is exactly the latency we hate.
+    if (!isKey && decoder.decodeQueueSize > 2) return;
+    if (isKey) seenKey = true;
+
+    timestampUs += Math.round(1e6 / (parseInt(hudFps || '30', 10) || 30));
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: timestampUs,
+        data
+      }));
+    } catch (e) { fail('decode: ' + e.message); }
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/stream';
+    ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      if (Object.keys(wanted).length) ws.send(JSON.stringify({ t: 'set', ...wanted }));
+    };
+
+    ws.onmessage = (ev) => {
+      // Serialize messages: a config change waits for the new decoder before any
+      // frame that belongs to it is decoded.
+      chain = chain.then(() => handleMessage(ev)).catch(() => {});
+    };
+
+    ws.onclose = () => {
+      seenKey = false;
+      retryTimer = setTimeout(connect, 1000);
+    };
+    ws.onerror = () => { /* onclose handles retry */ };
+  }
+
+  // ---------- HUD ----------
+  let hudFps = '30';
+  setInterval(() => {
+    const now = performance.now();
+    const dt = (now - statTime) / 1000;
+    if (dt <= 0) return;
+    const fps = statFrames / dt;
+    const mbit = (statBytes * 8) / dt / 1e6;
+    const age = lastFrameAt ? Math.round(now - lastFrameAt) : -1;
+    const queue = decoder ? decoder.decodeQueueSize : 0;
+    hud.textContent =
+      `fps ${fps.toFixed(1)}  ${mbit.toFixed(1)} Mbit/s\n` +
+      `queue ${queue}  son kare ${age} ms  ${codedW}x${codedH}`;
+    statFrames = 0; statBytes = 0; statTime = now;
+
+    // A long gap means the TCP stream stalled (packet loss / sleep). Ask the
+    // server for a fresh keyframe instead of showing a frozen screen.
+    if (lastFrameAt && age > 400 && now - lastKeyAsk > 1200) {
+      lastKeyAsk = now;
+      requestKey();
+    }
+  }, 500);
+
+  hud.addEventListener('click', () => hud.classList.remove('on'));
+
+  // ---------- touch -> mouse ----------
+  const pointers = new Map();
+  let dragging = false;
+  let scrollMode = false;
+  let longPressTimer = null;
+  let suppressUp = false;
+  let lastTap = { time: 0, x: 0, y: 0 };
+  let gestureStart = 0;
+  let scrollAccum = 0;
+
+  function norm(clientX, clientY) {
+    const sx = canvas.width / (window.innerWidth || 1);
+    const sy = canvas.height / (window.innerHeight || 1);
+    const nx = (clientX * sx - content.x) / content.w;
+    const ny = (clientY * sy - content.y) / content.h;
+    return {
+      x: Math.min(1, Math.max(0, nx)),
+      y: Math.min(1, Math.max(0, ny))
+    };
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    try { canvas.setPointerCapture?.(e.pointerId); } catch (_) {}
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, t: performance.now(), moved: false });
+
+    if (pointers.size === 1) {
+      const p = norm(e.clientX, e.clientY);
+      suppressUp = false;
+      dragging = true;
+      send({ t: 'dn', b: 0, x: p.x, y: p.y });
+      clearTimeout(longPressTimer);
+      longPressTimer = setTimeout(() => {
+        if (!dragging || scrollMode) return;
+        // long press = right click, cancel the pending left press
+        send({ t: 'up', b: 0 });
+        send({ t: 'click', b: 1 });
+        suppressUp = true;
+        hud.classList.add('on');
+      }, 520);
+    } else if (pointers.size === 2) {
+      clearTimeout(longPressTimer);
+      if (dragging && !suppressUp) { send({ t: 'up', b: 0 }); suppressUp = true; }
+      dragging = false;
+      scrollMode = true;
+      gestureStart = performance.now();
+      scrollAccum = 0;
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    e.preventDefault();
+
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) > 10) p.moved = true;
+
+    if (scrollMode && pointers.size >= 2) {
+      scrollAccum += dy;
+      if (Math.abs(scrollAccum) >= 12) {
+        const notches = -scrollAccum / 60;
+        send({ t: 'wheel', dy: notches, dx: 0 });
+        scrollAccum = 0;
+      }
+      return;
+    }
+
+    if (dragging && !suppressUp) {
+      const n = norm(e.clientX, e.clientY);
+      send({ t: 'mv', x: n.x, y: n.y });
+    }
+  });
+
+  function endPointer(e) {
+    const p = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+    clearTimeout(longPressTimer);
+
+    if (scrollMode) {
+      if (pointers.size === 0) scrollMode = false;
+      return;
+    }
+
+    if (!p) return;
+    if (dragging && !suppressUp) {
+      send({ t: 'up', b: 0 });
+      const now = performance.now();
+      const quick = now - p.t < 260 && !p.moved;
+      if (quick) {
+        if (now - lastTap.time < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+          send({ t: 'dbl' });
+          lastTap.time = 0;
+        } else {
+          lastTap = { time: now, x: e.clientX, y: e.clientY };
+        }
+      }
+    }
+    dragging = false;
+    suppressUp = false;
+  }
+
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ---------- start ----------
+  document.getElementById('go').addEventListener('click', () => {
+    if (!('VideoDecoder' in window)) {
+      fail('WebCodecs yok. Tablete guncel Chrome kur.');
+      return;
+    }
+
+    // Never block the stream on optional niceties: fullscreen / orientation /
+    // wake lock promises can stay pending for a long time in odd contexts.
+    startScreen.style.display = 'none';
+    hud.classList.add('on');
+    resize();
+    connect();
+
+    try {
+      const fs = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
+      if (fs && fs.catch) fs.catch(() => {});
+    } catch (e) {}
+    try {
+      const lock = screen.orientation?.lock?.('landscape');
+      if (lock && lock.catch) lock.catch(() => {});
+    } catch (e) {}
+    try {
+      const wl = navigator.wakeLock?.request('screen');
+      if (wl && wl.catch) wl.catch(() => {});
+    } catch (e) {}
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (decoder && decoder.state !== 'closed') decoder.close();
+  });
+
+  // The native app opens the page with &auto=1: no start button, straight in.
+  if (params.get('auto') === '1') {
+    document.getElementById('go').click();
+  }
+})();
+</script>
+</body>
+</html>

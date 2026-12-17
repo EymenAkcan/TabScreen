@@ -1,0 +1,15 @@
+# Keep source text LF; Windows scripts CRLF.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.java text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.png binary
+*.bmp binary
+*.exe binary
+*.apk binary
