@@ -296,12 +296,14 @@ copies makes `InjectTouchInput` reject every sample with 87.
 
 Cursor: in classic Win32 windows (Paint, Explorer, Notepad) Windows promotes
 touch to mouse and warps the pointer onto the finger during the contact. The
-server notices that on every sample: if the pointer sits on the contact
-(<= 4 px) it is put back where it was; after the finger lifts this is retried
-for 600 ms, because the warp often lands late. A new gesture stops the retry,
-so it never fights the user's own mouse movement. This only repositions the
-pointer; no input is synthesised. Touch-aware apps (Chrome/Edge, Settings, UWP)
-never move the cursor in the first place.
+server leaves that alone while the finger is down (fighting it broke clicks and
+drags), and puts the pointer back after the last contact: the warp is an
+accelerated move that can stop tens of pixels short of the contact, so the
+saved spot is re-applied for up to ~1.5 s while the pointer is heading to the
+contact. A new gesture stops the retry, so it never fights the user's own mouse
+movement. This only repositions the pointer; no input is synthesised.
+Touch-aware apps (Chrome/Edge, Settings, UWP) never move the cursor in the
+first place.
 
 Input resilience:
 
@@ -794,13 +796,14 @@ doldurulursa `InjectTouchInput` her ornekte 87 ile reddeder. `POINTER_FLAG_PRIMA
 de 87 verir. `TOUCH_FEEDBACK_DEFAULT` ile baslatilir.
 
 Imlec: Windows, dokunmatigi fareye terfi ettirdigi klasik Win32 pencerelerinde
-(Paint, Explorer, Notepad) kontak sirasinda imleci parmaga tasir. Sunucu bunu
-her ornekte fark eder: imlec parmagin uzerindeyse (<= 4 px) eski yerine geri
-konur; parmak kalktiktan sonra 600 ms boyunca denenmeye devam edilir, cunku
-terfi bazen gec gelir. Yeni bir jest baslarsa geri koyma durur (kullanicinin
-kendi imlec hareketiyle savasmaz). Bu yalnizca imleci tasir, uygulamaya girdi
-uretmez. Dokunmatigi destekleyen uygulamalarda (Chrome/Edge, Ayarlar, UWP)
-imlec hic oynamaz.
+(Paint, Explorer, Notepad) kontak sirasinda imleci parmaga tasir. Sunucu parmak
+basiliyken buna karismaz (karismak tiklama ve suruklemeyi bozuyordu), son konkat
+birakildiktan sonra imleci eski yerine koyar: tasima hizlanmis bir hareket
+oldugu icin kontaga onlarca piksel uzakta durabilir; bu yuzden imlec kontaga
+dogru giderken ~1.5 s boyunca eski konum tekrar uygulanir. Yeni bir jest
+baslarsa tekrar durur (kullanicinin kendi imlec hareketiyle savasmaz). Bu
+yalnizca imleci tasir, uygulamaya girdi uretmez. Dokunmatigi destekleyen
+uygulamalarda (Chrome/Edge, Ayarlar, UWP) imlec hic oynamaz.
 
 Girdi dayanikliligi:
 

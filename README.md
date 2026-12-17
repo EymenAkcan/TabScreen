@@ -13,7 +13,7 @@ with its own hardware decoder and shows it 1:1 on a 1280x800 panel.
 - `tabscreen.exe` (PC, Windows 10+): captures the desktop, encodes H.264, serves it on port 8099.
 - `TabScreen.apk` (tablet, Android 8+, armv7): finds the PC, connects, shows the stream. English by default, Turkish with one tap.
 - With the virtual display driver (VDD) the tablet is a real **second desktop**; without it the primary screen is mirrored.
-- Tablet touch is forwarded as real touch input; the PC cursor does not follow your finger.
+- Tablet touch is forwarded as real touch input; after you lift your finger the PC cursor is put back where it was.
 
 ### Quick start
 
@@ -41,7 +41,7 @@ akisi kendi donanim cozucusuyle cozer ve 1280x800 panelde 1:1 gosterir.
 - `tabscreen.exe` (PC, Windows 10+): ekrani yakalar, H.264'e cevirir, 8099 portundan yayinlar.
 - `TabScreen.apk` (tablet, Android 8+, armv7): PC'yi bulur, baglanir, akisi gosterir. Varsayilan Ingilizce, tek dokunusla Turkce.
 - Sanal ekran surucusu (VDD) ile tablet gercek **ikinci masaustu** olur; surucu yoksa birincil ekran aynalanir.
-- Tablet dokunmatigi gercek dokunmatik girdi olarak iletilir; PC imleci parmagini takip etmez.
+- Tablet dokunmatigi gercek dokunmatik girdi olarak iletilir; parmagini kaldirinca PC imleci eski yerine konur.
 
 ### Hizli baslangic
 
