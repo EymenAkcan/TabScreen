@@ -336,7 +336,7 @@ fn move_pointer(x: i32, y: i32) -> bool {
 /// sitting on the contact, without fighting a real mouse move.
 fn unstick_pointer(saved: POINT, x: i32, y: i32) {
     if let Some(now) = pointer_pos() {
-        if (now.x - x).abs() <= 4 && (now.y - y).abs() <= 4 {
+        if (now.x - x).abs() <= 6 && (now.y - y).abs() <= 6 {
             unsafe {
                 let _ = SetCursorPos(saved.x, saved.y);
             }
@@ -344,22 +344,68 @@ fn unstick_pointer(saved: POINT, x: i32, y: i32) {
     }
 }
 
-/// Remember where the user's pointer was before the gesture took it over.
+/// Watches the pointer at 200 Hz for as long as a touch gesture lasts (plus a
+/// short tail): the mouse promotion can warp the pointer at any moment, and
+/// restoring only at sample rate left it visibly sitting under the finger.
+fn spawn_pointer_guard(gen: u64) {
+    std::thread::spawn(move || {
+        let mut quiet = 0u32;
+        loop {
+            if GESTURE_GEN.load(Ordering::Relaxed) != gen {
+                return;
+            }
+            let (saved, down, points) = {
+                let state = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+                (state.saved, state.down, state.point)
+            };
+            match saved {
+                Some(p) => {
+                    let any_down = down[0] || down[1];
+                    for i in 0..2 {
+                        if down[i] {
+                            unstick_pointer(p, points[i].0, points[i].1);
+                        }
+                    }
+                    if !any_down {
+                        // Contacts are up: late warps still land for a while.
+                        unstick_pointer(p, points[0].0, points[0].1);
+                        quiet += 1;
+                        if quiet > 120 {
+                            return;
+                        }
+                    } else {
+                        quiet = 0;
+                    }
+                }
+                None => {
+                    // Nothing to protect (yet); give a starting gesture time.
+                    quiet += 1;
+                    if quiet > 40 {
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+}
+
+/// Remember where the user's pointer was when the gesture started. It is kept
+/// after the gesture too: the pointer guard still needs it to undo a late warp,
+/// and the next contact overwrites it.
 fn save_pointer(state: &mut TouchState) {
-    if state.saved.is_none() {
-        state.saved = pointer_pos();
-    }
+    state.saved = pointer_pos();
 }
 
 /// Puts the pointer back once every contact is up. A legacy window can make
 /// Windows warp the mouse pointer onto the contact while a touch is promoted to
 /// mouse there; putting it back afterwards keeps the user's own cursor where it
-/// was. The warp often lands a moment late, so a short retry window follows.
+/// was. `spawn_pointer_guard` keeps checking for late warps.
 fn restore_pointer(state: &mut TouchState) {
     if state.down[0] || state.down[1] {
         return;
     }
-    let p = match state.saved.take() {
+    let p = match state.saved {
         Some(p) => p,
         None => return,
     };
@@ -371,22 +417,6 @@ fn restore_pointer(state: &mut TouchState) {
     unsafe {
         let _ = SetCursorPos(p.x, p.y);
     }
-    // Late promotions can warp the pointer after the immediate restore. Retry
-    // briefly, but stop as soon as a new gesture starts so we never fight the
-    // user's own pointer.
-    let (cx, cy) = state.point[0];
-    let gen = GESTURE_GEN.load(Ordering::Relaxed);
-    std::thread::spawn(move || {
-        for i in 0..20 {
-            if i > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            if GESTURE_GEN.load(Ordering::Relaxed) != gen {
-                return;
-            }
-            unstick_pointer(p, cx, cy);
-        }
-    });
 }
 
 /// Ends contact 0: injected press or posted messages, whichever was used.
@@ -413,7 +443,8 @@ fn handle_touch(phase: &str, slot: usize, nx: f64, ny: f64, rect: &MonitorRect) 
         return;
     }
     if phase == "d" {
-        GESTURE_GEN.fetch_add(1, Ordering::Relaxed);
+        let gen = GESTURE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        spawn_pointer_guard(gen);
     }
     let (x, y) = touch_point(nx, ny, rect);
     let trace = touch_debug();
