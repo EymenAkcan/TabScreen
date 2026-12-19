@@ -1,85 +1,86 @@
-# Draws the TabScreen logo (System.Drawing, no external assets):
-# docs/logo.png plus the Android launcher icon mipmaps.
+# Turns the TabScreen logo design into docs/logo.png and the Android launcher
+# icon mipmaps.
+#
+#   powershell -ExecutionPolicy Bypass -File tools\make-logo.ps1 [-Source path]
+#
+# The design is drawn as a rounded dark tile on a white canvas; the white
+# corners are flood-filled with the tile colour so the icon looks right on any
+# launcher background. Small sizes are resampled from the same source.
+param([string]$Source)
 Add-Type -AssemblyName System.Drawing
 
-$root = Split-Path -Parent $PSScriptRoot
-$accent = [System.Drawing.Color]::FromArgb(61, 220, 132)
-$white = [System.Drawing.Color]::FromArgb(236, 239, 243)
-$dark = [System.Drawing.Color]::FromArgb(11, 15, 20)
-$field = [System.Drawing.Color]::FromArgb(22, 32, 42)
-$border = [System.Drawing.Color]::FromArgb(35, 43, 54)
-
-function RoundRect([System.Drawing.Drawing2D.GraphicsPath]$path, [int]$x, [int]$y, [int]$w, [int]$h, [int]$r) {
-    $d = 2 * $r
-    $path.AddArc($x, $y, $d, $d, 180, 90)
-    $path.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
-    $path.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
-    $path.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
-    $path.CloseFigure()
+if (-not $Source) {
+    # Picked by ASCII prefix: the file name has Turkish characters and does not
+    # survive the console encoding when passed on the command line.
+    $Source = (Get-ChildItem "$env:USERPROFILE\Downloads" -Filter *.png -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^Tasar|^Ads' } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+if (-not $Source -or -not (Test-Path $Source)) {
+    throw "logo tasarimi bulunamadi (Downloads icinde 'Tasar...png' bekleniyor)"
 }
 
-function Draw-Logo([int]$size) {
-    $bmp = New-Object System.Drawing.Bitmap($size, $size)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $g.Clear([System.Drawing.Color]::Transparent)
+$root = Split-Path -Parent $PSScriptRoot
+$src = [System.Drawing.Bitmap]::FromFile($Source)
+$w = $src.Width
+$h = $src.Height
 
-    $s = $size / 512.0
-    function P([double]$v) { [int][Math]::Round($v * $s) }
-
-    # background tile
-    $bgPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-    RoundRect $bgPath (P 16) (P 16) (P 480) (P 480) (P 108)
-    $bgBrush = New-Object System.Drawing.SolidBrush $dark
-    $g.FillPath($bgBrush, $bgPath)
-    $borderPen = New-Object System.Drawing.Pen $border, ([float](3 * $s))
-    $g.DrawPath($borderPen, $bgPath)
-
-    # tablet outline
-    $tabPen = New-Object System.Drawing.Pen $white, ([float](10 * $s))
-    $tabPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-    RoundRect $tabPath (P 74) (P 132) (P 176) (P 248) (P 26)
-    $g.DrawPath($tabPen, $tabPath)
-    # screen with two slices (the stream is decoded as two stacked halves)
-    $scrPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-    RoundRect $scrPath (P 94) (P 152) (P 136) (P 208) (P 10)
-    $g.FillPath((New-Object System.Drawing.SolidBrush $field), $scrPath)
-    $top = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(150, $accent.R, $accent.G, $accent.B))
-    $bottom = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(80, $accent.R, $accent.G, $accent.B))
-    $g.SetClip($scrPath)
-    $g.FillRectangle($top, (P 94), (P 152), (P 136), (P 104))
-    $g.FillRectangle($bottom, (P 94), (P 256), (P 136), (P 104))
-    $g.ResetClip()
-
-    # monitor outline + stand
-    $monPen = New-Object System.Drawing.Pen $white, ([float](10 * $s))
-    $monPath = New-Object System.Drawing.Drawing2D.GraphicsPath
-    RoundRect $monPath (P 306) (P 176) (P 132) (P 108) (P 14)
-    $g.DrawPath($monPen, $monPath)
-    $g.DrawLine($monPen, (P 372), (P 284), (P 372), (P 316))
-    $g.DrawLine($monPen, (P 334), (P 316), (P 410), (P 316))
-
-    # connection dots
-    $dotBrush = New-Object System.Drawing.SolidBrush $accent
-    foreach ($x in 262, 282, 302) {
-        $g.FillEllipse($dotBrush, (P $x), (P 320), (P 14), (P 14))
+$cleaned = New-Object System.Drawing.Bitmap $w, $h
+for ($y = 0; $y -lt $h; $y++) {
+    for ($x = 0; $x -lt $w; $x++) {
+        $cleaned.SetPixel($x, $y, $src.GetPixel($x, $y))
     }
+}
+$src.Dispose()
 
+# Flood fill from the border over near-white pixels: only the outside of the
+# rounded tile is connected to the border, white elements inside are kept.
+$tile = [System.Drawing.Color]::FromArgb(255, 13, 17, 22)
+$visited = New-Object 'bool[,]' $w, $h
+$stack = New-Object System.Collections.Stack
+$lastX = $w - 1
+$lastY = $h - 1
+$stack.Push(@(0, 0))
+$stack.Push(@($lastX, 0))
+$stack.Push(@(0, $lastY))
+$stack.Push(@($lastX, $lastY))
+while ($stack.Count -gt 0) {
+    $pt = $stack.Pop()
+    $x = [int]$pt[0]
+    $y = [int]$pt[1]
+    if ($x -lt 0 -or $y -lt 0 -or $x -ge $w -or $y -ge $h -or $visited[$x, $y]) {
+        continue
+    }
+    $visited[$x, $y] = $true
+    $c = $cleaned.GetPixel($x, $y)
+    if (-not ($c.R -gt 235 -and $c.G -gt 235 -and $c.B -gt 235)) {
+        continue
+    }
+    $cleaned.SetPixel($x, $y, $tile)
+    $stack.Push(@(($x + 1), $y))
+    $stack.Push(@(($x - 1), $y))
+    $stack.Push(@($x, ($y + 1)))
+    $stack.Push(@($x, ($y - 1)))
+}
+
+function Save-Sized([System.Drawing.Bitmap]$bitmap, [int]$size, [string]$path) {
+    $target = New-Object System.Drawing.Bitmap $size, $size
+    $g = [System.Drawing.Graphics]::FromImage($target)
+    $g.InterpolationMode = if ($size -gt $bitmap.Width) { 'NearestNeighbor' } else { 'HighQualityBicubic' }
+    $g.PixelOffsetMode = 'HighQuality'
+    $g.DrawImage($bitmap, 0, 0, $size, $size)
     $g.Dispose()
-    return $bmp
+    $target.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $target.Dispose()
 }
 
 New-Item -ItemType Directory -Force (Join-Path $root 'docs') | Out-Null
-$big = Draw-Logo 512
-$big.Save((Join-Path $root 'docs\logo.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-$big.Dispose()
-
+Save-Sized $cleaned 256 (Join-Path $root 'docs\logo.png')
 $densities = @{ 'mdpi' = 48; 'hdpi' = 72; 'xhdpi' = 96; 'xxhdpi' = 144 }
 foreach ($d in $densities.Keys) {
     $dir = Join-Path $root "android\res\mipmap-$d"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $img = Draw-Logo $densities[$d]
-    $img.Save((Join-Path $dir 'ic_launcher.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-    $img.Dispose()
+    Save-Sized $cleaned $densities[$d] (Join-Path $dir 'ic_launcher.png')
 }
-Write-Host "docs/logo.png ve mipmap ikonlari yazildi"
+$cleaned.Dispose()
+Write-Host "docs/logo.png ve mipmap ikonlari yazildi ($w x $h kaynaktan)"
