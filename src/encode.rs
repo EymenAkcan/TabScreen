@@ -390,24 +390,32 @@ pub fn run(slot: Arc<FrameSlot>, hub: Arc<Hub>) {
 
         // Every slice is its own H.264 stream for its own hardware decoder, but
         // all of them make up one picture: encode them first, then publish the
-        // whole frame at once so a client never gets half of it.
+        // whole frame at once so a client never gets half of it. The slices are
+        // independent streams, so they encode in parallel.
         let t1 = Instant::now();
+        let encoded: Vec<(usize, Vec<u8>)> = pipeline
+            .parts
+            .par_iter_mut()
+            .enumerate()
+            .map(|(index, part)| {
+                let payload = match part.encoder.encode(&part.yuv) {
+                    Ok(b) => b.to_vec(),
+                    Err(e) => {
+                        eprintln!("encode error: {e}");
+                        Vec::new()
+                    }
+                };
+                (index, payload)
+            })
+            .collect();
         let mut bytes = 0usize;
         let mut group: Vec<Arc<EncodedFrame>> = Vec::with_capacity(pipeline.parts.len());
-        for index in 0..pipeline.parts.len() {
-            let part = &mut pipeline.parts[index];
-            let bitstream = match part.encoder.encode(&part.yuv) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("encode error: {e}");
-                    continue;
-                }
-            };
-            let payload = bitstream.to_vec();
+        for (index, payload) in encoded {
             if payload.is_empty() {
                 continue;
             }
             bytes += payload.len();
+            let part = &mut pipeline.parts[index];
             let seq = part.seq;
             part.seq = part.seq.wrapping_add(1);
             group.push(Arc::new(EncodedFrame {

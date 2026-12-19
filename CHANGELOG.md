@@ -4,8 +4,8 @@
 
 Ilk surum.
 
-- Rust PC sunucusu: DXGI Desktop Duplication, iki dilimli H.264 (OpenH264),
-  WebSocket `/stream` ve ham TCP `/raw` yayinlari.
+- Rust PC sunucusu: DXGI Desktop Duplication, iki dilimli H.264 (OpenH264,
+  dilimler paralel kodlanir), WebSocket `/stream` ve ham TCP `/raw` yayinlari.
 - Windows ikinci ekran (VDD) yalnizca istemci bagliyken takili kalir.
 - Tablet uygulamasi (Android 8+, armv7): MediaCodec x2, tek GL yuzeyinde
   birlestirilir, 800p'de 1:1 goruntu.
