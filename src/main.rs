@@ -31,6 +31,13 @@ fn find_vdd() -> anyhow::Result<Option<Monitor>> {
     }))
 }
 
+/// True when the virtual display driver is installed (its files are deployed
+/// by tools\vdd-install.ps1). Right after logon the driver can take a while to
+/// bring its monitor up; without the driver there is nothing to wait for.
+fn vdd_driver_present() -> bool {
+    std::path::Path::new("C:\\ProgramData\\screen-vdd").is_dir()
+}
+
 /// Stream a Windows monitor to an old Android tablet (app or browser).
 #[derive(Parser, Debug, Clone)]
 #[command(name = "tabscreen", version, about)]
@@ -146,19 +153,31 @@ fn main() -> anyhow::Result<()> {
             // The watcher removes the second screen while the tablet is away, so
             // a cold start often sees no VDD at all: put it back before falling
             // back to streaming the primary display. Right after logon the
-            // driver can take a few seconds to enumerate, hence the retries.
+            // driver can take a while to enumerate, so wait as long as the
+            // driver is installed instead of giving up after a few seconds
+            // (giving up ment that the tablet mirrored the main screen).
             displays::show();
-            for _ in 0..6 {
+            let tries = if vdd_driver_present() { 60 } else { 2 };
+            for i in 0..tries {
                 thread::sleep(std::time::Duration::from_millis(1000));
                 found = find_vdd()?;
                 if found.is_some() {
                     break;
                 }
+                if i == 4 {
+                    println!("ekran   : sanal ekran bekleniyor (VDD surucusu kurulu)");
+                }
             }
         }
         match found {
             Some(m) => m,
-            None => Monitor::primary()?,
+            None => {
+                println!(
+                    "ekran   : sanal ekran yok, birincil ekran aynalaniyor \
+                     (ikinci masaustu icin tools\\vdd-install.ps1)"
+                );
+                Monitor::primary()?
+            }
         }
     } else {
         Monitor::from_index(args.monitor)?
