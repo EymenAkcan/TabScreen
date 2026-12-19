@@ -13,6 +13,12 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use windows::core::GUID;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CONFIGRET,
+};
+
 /// adb is bundled so nothing else has to be installed on the PC: the
 /// platform-tools binaries are embedded in the exe and unpacked on first use
 /// (see README, Apache 2.0 notice in tools\platform-tools).
@@ -108,6 +114,55 @@ fn attached(adb: &PathBuf) -> Vec<String> {
         .collect()
 }
 
+/// Device interface registered by the Android ADB USB driver (Google's
+/// android_winusb.inf and the MTK drivers use the same GUID).
+const ADB_INTERFACE: GUID = GUID {
+    data1: 0xF72FE0D4,
+    data2: 0xCBCB,
+    data3: 0x407D,
+    data4: [0x88, 0x14, 0x9E, 0xD6, 0x73, 0xD0, 0xDD, 0x6B],
+};
+
+/// True while an Android device with USB debugging is plugged in. The adb
+/// bridge process only runs while the cable is attached.
+fn adb_usb_present() -> bool {
+    unsafe {
+        let mut len = 0u32;
+        if CM_Get_Device_Interface_List_SizeW(
+            &mut len,
+            &ADB_INTERFACE,
+            None,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != CONFIGRET(0)
+        {
+            return false;
+        }
+        if len <= 1 {
+            return false;
+        }
+        let mut buf = vec![0u16; len as usize];
+        if CM_Get_Device_Interface_ListW(
+            &ADB_INTERFACE,
+            None,
+            &mut buf,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != CONFIGRET(0)
+        {
+            return false;
+        }
+        buf[0] != 0
+    }
+}
+
+/// True when an adb server already answers on the default port.
+fn adb_server_running() -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], 5037)),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+}
+
 /// Watches for tablets that get plugged in and opens the app on them.
 pub fn spawn(port: u16) {
     thread::spawn(move || {
@@ -119,9 +174,28 @@ pub fn spawn(port: u16) {
             }
         };
         println!("usb     : adb hazir, kablo takilinca tablet dogrudan baglanir");
+        if !adb_usb_present() {
+            println!("usb     : kablo yok, adb yalnizca kablo takilinca calisir");
+        }
 
         let mut launched: HashSet<String> = HashSet::new();
+        // Whether the adb server runs because of us: then it is stopped again
+        // when the cable goes away (a server someone else started is left).
+        let mut started_server = false;
         loop {
+            if !adb_usb_present() {
+                if started_server && adb_server_running() {
+                    let _ = Command::new(&adb).arg("kill-server").output();
+                    println!("usb     : kablo yok, adb koprusu kapatildi");
+                }
+                started_server = false;
+                launched.clear();
+                thread::sleep(Duration::from_secs(4));
+                continue;
+            }
+            if !started_server && !adb_server_running() {
+                started_server = true; // the next adb call starts it
+            }
             for serial in attached(&adb) {
                 let forward = format!("tcp:{port}");
                 // Re-applied on every pass: `adb reverse` mappings vanish when the
