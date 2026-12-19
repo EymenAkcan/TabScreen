@@ -1,3 +1,5 @@
+<img src="docs/logo.png" width="88" alt="TabScreen logo">
+
 # TabScreen
 
 **v1.0.0** · [Releases](https://github.com/EymenAkcan/TabScreen/releases) · [Technical docs](docs/TECHNICAL.md) · MIT

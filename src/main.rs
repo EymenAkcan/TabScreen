@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::thread;
 
 use clap::Parser;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -144,6 +147,18 @@ fn main() -> anyhow::Result<()> {
         // Physical pixel coordinates everywhere: DXGI frames and SendInput agree.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+
+    // One server per user session: a second copy would fight over the port and
+    // over the display watcher (attach/detach flapping).
+    let _single_instance = unsafe {
+        let name: Vec<u16> = "Local\\TabScreenServer\0".encode_utf16().collect();
+        let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            println!("TabScreen zaten calisiyor.");
+            return Ok(());
+        }
+        handle
+    };
 
     let monitor = if args.monitor == 0 {
         // The tablet is only a second screen if a virtual display exists, so
