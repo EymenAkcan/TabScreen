@@ -13,6 +13,40 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+/// adb is bundled so nothing else has to be installed on the PC: the
+/// platform-tools binaries are embedded in the exe and unpacked on first use
+/// (see README, Apache 2.0 notice in tools\platform-tools).
+const ADB_EXE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/platform-tools/adb.exe"));
+const ADB_WIN_API: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/platform-tools/AdbWinApi.dll"));
+const ADB_WIN_USB: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/platform-tools/AdbWinUsbApi.dll"));
+
+/// Writes `data` to `path` unless a file of the same length is already there.
+fn unpack(path: &PathBuf, data: &[u8]) -> bool {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() == data.len() as u64 {
+            return true;
+        }
+    }
+    std::fs::write(path, data).is_ok()
+}
+
+/// adb from this exe itself: extracted once under %LOCALAPPDATA%\TabScreen.
+fn bundled_adb() -> Option<PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let dir = PathBuf::from(local).join(r"TabScreen\platform-tools");
+    std::fs::create_dir_all(&dir).ok()?;
+    let exe = dir.join("adb.exe");
+    if !unpack(&exe, ADB_EXE) {
+        return None;
+    }
+    // adb.exe loads these two next to itself (USB transport).
+    unpack(&dir.join("AdbWinApi.dll"), ADB_WIN_API);
+    unpack(&dir.join("AdbWinUsbApi.dll"), ADB_WIN_USB);
+    Some(exe)
+}
+
 /// Launcher activity. It receives the auto-connect request (`--ez auto true`)
 /// and opens the stream itself with the settings saved on the tablet, so the
 /// size/fps/touch prefs stay authoritative.
@@ -22,6 +56,11 @@ use std::time::Duration;
 const ACTIVITY: &str = "com.eymen.tabscreen/.MainActivity";
 
 fn find_adb() -> Option<PathBuf> {
+    // The bundled copy first: the product works without an Android SDK.
+    if let Some(adb) = bundled_adb() {
+        return Some(adb);
+    }
+
     if let Ok(path) = std::env::var("ADB") {
         let path = PathBuf::from(path);
         if path.exists() {

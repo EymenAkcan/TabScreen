@@ -30,6 +30,7 @@ with its own hardware decoder and shows it 1:1 on a 1280x800 panel.
 - Start at login: `tools\install-autostart.ps1` (remove with `tools\remove-autostart.ps1`).
 - Default stream is 1280x800 @ 30 fps; 720p (single slice) is smoother, up to 40 fps.
 - Build: `cargo build --release` (put `tools\nasm-2.16.03` on PATH for speed); APK: `android\build.ps1`.
+- No Android SDK needed on the PC: adb is bundled inside `tabscreen.exe` and unpacked once to `%LOCALAPPDATA%\TabScreen`.
 - No password yet: use it only on your own network.
 
 ## Turkce
@@ -58,6 +59,7 @@ akisi kendi donanim cozucusuyle cozer ve 1280x800 panelde 1:1 gosterir.
 - Giriste baslat: `tools\install-autostart.ps1` (kaldir: `tools\remove-autostart.ps1`).
 - Varsayilan akis 1280x800 @ 30 fps; 720p (tek dilim) daha akici, en fazla 40 fps.
 - Derleme: `cargo build --release` (hiz icin `tools\nasm-2.16.03` PATH'e); APK: `android\build.ps1`.
+- PC'de Android SDK gerekmez: adb `tabscreen.exe` icinde gomulu, ilk calismada `%LOCALAPPDATA%\TabScreen` altina acilir.
 - Henuz sifre yok: yalnizca kendi aginda kullan.
 
 ## Lisans / License
